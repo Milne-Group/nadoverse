@@ -62,7 +62,7 @@ def test_plot_launches_from_environment_scripts_off_path(monkeypatch, tmp_path, 
     launcher.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\nexit 7\n')
     launcher.chmod(0o755)
     monkeypatch.setenv("PATH", "")
-    monkeypatch.setattr(cli.sysconfig, "get_path", lambda name: str(tmp_path))
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "python"))
     monkeypatch.setattr(cli.NadoTool, "installed_version", lambda self: "0.3.4")
 
     def unexpected_import(tool):
@@ -88,5 +88,7 @@ def test_missing_tool_shows_install_hint(monkeypatch):
         tool = get_tool("seqnado")
         assert tool is not None
         assert not tool.is_available()
-        hint = f'uv pip install "nadoverse[{tool.install_extra}]"'
-        assert hint == 'uv pip install "nadoverse[seqnado]"'
+        assert tool.install_hint() == (
+            'uv pip install "nadoverse[seqnado] @ '
+            'https://github.com/Milne-Group/nadoverse/archive/refs/heads/main.tar.gz"'
+        )

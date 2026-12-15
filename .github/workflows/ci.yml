@@ -19,8 +19,8 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install nadoverse with all extras
-        # MCCNado 0.1.5 locks ethnum 1.5.2, which fails on Rust 1.97+.
-        # Remove this pin once MCCNado ships a fixed source distribution.
+        # MCCNado 0.1.5 locks ethnum 1.5.2, which cannot compile on Rust >=1.97.
+        # Remove the pin when the upstream Linux wheels or Cargo lock are fixed.
         env:
           RUSTUP_TOOLCHAIN: "1.96.0"
         run: |
@@ -33,15 +33,22 @@ jobs:
       - name: pytest
         run: pytest tests/ -v
 
-  registry-only:
-    # Smoke test: bare install (no extras) — registry and CLI import without errors
-    runs-on: ubuntu-latest
+  mcp:
+    # Verify the real client/server handshake without installing analysis packages.
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-15]
+        python-version: ["3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-      - run: pip install -e ".[dev]"
-      - run: python -c "from nadoverse.registry import REGISTRY; print(len(REGISTRY), 'tools')"
-      - run: nado --help
-      - run: pytest tests/test_registry.py -v
+          python-version: ${{ matrix.python-version }}
+      - run: pip install -e ".[dev,mcp]"
+      - run: pytest tests/ -v
+      - name: Verify the PlotNado quick start
+        run: |
+          pip install -e ".[mcp,plotnado]"
+          nado plot -- --help
+          nado mcp-config vscode

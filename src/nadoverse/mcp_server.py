@@ -1,33 +1,29 @@
 """
-Local stdio (or remote HTTP) MCP server for the *Nado bioinformatics toolkit.
+Stdio or loopback Streamable HTTP MCP server for the *Nado toolkit.
 
 Each tool imports its library lazily so the server starts even when only a
 subset of extras are installed. Missing packages produce a clear install hint.
 
-Usage:
-    uv pip install "nadoverse[mcp]"      # adds fastmcp
-
-    # stdio (default) — add to ~/.claude/mcp.json:
-    { "mcpServers": { "nadoverse": { "command": "nadoverse-mcp" } } }
-
-    # HTTP — set MCP_TRANSPORT=http before starting
+Use `nado mcp-config` to generate a client configuration.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Optional
 
-from nadoverse.registry import all_tools
+from nadoverse.registry import install_command, tool_status
 
 try:
     from fastmcp import FastMCP
 except ImportError:
-    raise ImportError('Run: uv pip install "nadoverse[mcp]"')
+    raise ImportError(f"Run: {install_command('mcp')}")
 
 mcp = FastMCP(
     name="nadoverse",
@@ -35,18 +31,20 @@ mcp = FastMCP(
         "Bioinformatics tools from the Milne group: genomics pipelines, "
         "signal quantification, genomic visualisation, track hub generation, "
         "Micro-Capture-C analysis, and sequence-to-function model training. "
-        "Call list_nado_tools first to confirm which extras are installed."
+        "Call list_nado_tools first to confirm which extras are installed. "
+        "Use absolute paths on the server's filesystem, not the client's. "
+        "Use the cluster scheduler for long or resource-intensive work."
     ),
 )
 
 
 def _install_hint(pypi_name: str, extra: str) -> str:
-    return f'{pypi_name} is not installed. Run: uv pip install "nadoverse[{extra}]"'
+    return f"{pypi_name} is not installed. Run: {install_command(extra)}"
 
 
 def _run(cmd: list[str]) -> str:
     """Run a CLI command, return stdout, raise RuntimeError on non-zero exit."""
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or f"Command failed: {' '.join(cmd)}")
     return result.stdout.strip()
@@ -135,21 +133,7 @@ def _add_coverage_args(
     annotations={"readOnlyHint": True, "destructiveHint": False},
 )
 def list_nado_tools() -> str:
-    rows = [
-        {
-            "name": t.name,
-            "installed": t.is_available(),
-            "version": t.installed_version(),
-            "cli_command": t.cli_command,
-            "install_hint": f'uv pip install "nadoverse[{t.install_extra}]"',
-            "input_types": t.input_types,
-            "output_types": t.output_types,
-            "python_compatible": t.python_compatible(),
-            "description": t.description,
-        }
-        for t in all_tools()
-    ]
-    return json.dumps(rows, indent=2)
+    return json.dumps(tool_status(), indent=2)
 
 
 # ─── BamNado ─────────────────────────────────────────────────────────────────
@@ -1100,7 +1084,7 @@ def plotnado_build(
         "Infer a plotnado YAML template from a list of track files. "
         "Detects file types from extensions (.bw/.bigwig -> bigwig, .bed -> bed, "
         ".narrowPeak -> narrowpeak, .bedpe -> links) and writes a ready-to-edit "
-        "template. Edit the template to adjust colours, heights, and order, "
+        "template without interactive prompts. Edit it to adjust colours, heights, and order, "
         "then pass it to plotnado_from_template."
     ),
     annotations={"readOnlyHint": False, "destructiveHint": False},
@@ -1120,9 +1104,11 @@ def plotnado_init_template(
         genome: Genome build name for gene annotation guides
             (e.g. 'hg38', 'mm10', 'dm6', 'hg19').
     """
-    return _run(
-        ["plotnado", "init", "--output", output_yaml, "--genome", genome] + input_files
-    )
+    _require_cli("plotnado", "plotnado", "plotnado")
+    return _run([
+        "plotnado", "init", "--auto", "--output", output_yaml, "--genome", genome,
+        *input_files,
+    ])
 
 
 # ─── QuantNado ───────────────────────────────────────────────────────────────
@@ -2072,7 +2058,7 @@ def seqnado_generate_config(
         "--render-options",
         "-o", output_yaml,
     ]
-    result = subprocess.run(args, capture_output=True, text=True)
+    result = subprocess.run(args, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     if result.returncode != 0:
         raise RuntimeError(
             f"seqnado config failed (exit {result.returncode}):\n"
@@ -2162,7 +2148,7 @@ def seqnado_run_pipeline(
     if extra_snakemake_args:
         args += extra_snakemake_args
 
-    result = subprocess.run(args, capture_output=True, text=True, cwd=working_dir)
+    result = subprocess.run(args, capture_output=True, text=True, stdin=subprocess.DEVNULL, cwd=working_dir)
     if result.returncode != 0:
         raise RuntimeError(
             f"SeqNado failed (exit {result.returncode}):\n"
@@ -2312,7 +2298,7 @@ def seqnado_download(
     if dry_run:
         args.append("--dry-run")
 
-    result = subprocess.run(args, capture_output=True, text=True)
+    result = subprocess.run(args, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     if result.returncode != 0:
         raise RuntimeError(
             f"seqnado download failed (exit {result.returncode}):\n"
@@ -2376,7 +2362,7 @@ def seqnado_build_genome(
     if dry_run:
         args.append("--dry-run")
 
-    result = subprocess.run(args, capture_output=True, text=True)
+    result = subprocess.run(args, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     if result.returncode != 0:
         raise RuntimeError(
             f"seqnado genomes build failed (exit {result.returncode}):\n"
@@ -2389,15 +2375,36 @@ def seqnado_build_genome(
 # ─── Entry point ─────────────────────────────────────────────────────────────
 
 def main() -> None:
-    transport = os.getenv("MCP_TRANSPORT", "stdio")
-    if transport == "http":
+    parser = argparse.ArgumentParser(description="Run the nadoverse MCP server.")
+    parser.add_argument(
+        "--transport", choices=("stdio", "http", "streamable-http"),
+        default=os.getenv("MCP_TRANSPORT", "stdio"),
+        help="MCP transport (default: stdio). HTTP listens on loopback only.",
+    )
+    parser.add_argument("--port", type=int, help="HTTP port (default: PORT or 8080).")
+    args = parser.parse_args()
+    if args.transport not in {"stdio", "http", "streamable-http"}:
+        parser.error("MCP_TRANSPORT must be stdio, http, or streamable-http")
+
+    # An MCP client may start the server by absolute path without activating its venv.
+    interpreter_bin = str(Path(sys.executable).parent)
+    os.environ["PATH"] = os.pathsep.join([interpreter_bin, os.environ.get("PATH", os.defpath)])
+    if args.transport != "stdio":
+        try:
+            port = args.port if args.port is not None else int(os.getenv("PORT", "8080"))
+        except ValueError:
+            parser.error("PORT must be an integer")
+        if not 1 <= port <= 65535:
+            parser.error("HTTP port must be between 1 and 65535")
         mcp.run(
             transport="streamable-http",
-            host="0.0.0.0",
-            port=int(os.getenv("PORT", "8080")),
+            host="127.0.0.1",
+            port=port,
+            path="/mcp",
+            show_banner=False,
         )
     else:
-        mcp.run(transport="stdio")
+        mcp.run(transport="stdio", show_banner=False)
 
 
 if __name__ == "__main__":
