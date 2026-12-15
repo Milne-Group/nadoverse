@@ -1,7 +1,7 @@
 # Connect nadoverse to your AI app
 
 First complete the [README quick start](../README.md#quick-start). Keep your
-terminal open in the same nadoverse folder. These instructions are for a local
+terminal open in the same `nado-tools` folder. These instructions are for a local
 app such as Codex, Claude Code, or VS Code. For a cluster, see [HPC setup](hpc.md).
 
 ## 1. Install the connection
@@ -9,7 +9,7 @@ app such as Codex, Claude Code, or VS Code. For a cluster, see [HPC setup](hpc.m
 Run this in the terminal, not in the AI chat:
 
 ```sh
-uv pip install ".[mcp,plotnado]"
+uv pip install "nadoverse[mcp,plotnado] @ https://github.com/Milne-Group/nadoverse/archive/refs/heads/main.tar.gz"
 ```
 
 This adds the MCP server (the program your AI app talks to) to the same
@@ -18,14 +18,14 @@ starts it using the configuration in the next step.
 
 ## 2. Configure your app
 
-Run **only the command for your app**. For Windows PowerShell, use the matching
-command in the right column.
+On the Linux or macOS machine where you installed nadoverse, run **only the
+command for your app**.
 
-| App | macOS / Linux | Windows PowerShell |
-| --- | --- | --- |
-| Codex | `.venv/bin/nado mcp-config codex` | `.\.venv\Scripts\nado.exe mcp-config codex` |
-| Claude Code | `.venv/bin/nado mcp-config claude` | `.\.venv\Scripts\nado.exe mcp-config claude` |
-| VS Code | `.venv/bin/nado mcp-config vscode` | `.\.venv\Scripts\nado.exe mcp-config vscode` |
+| App | macOS / Linux |
+| --- | --- |
+| Codex | `.venv/bin/nado mcp-config codex` |
+| Claude Code | `.venv/bin/nado mcp-config claude` |
+| VS Code | `.venv/bin/nado mcp-config vscode` |
 
 The command prints settings that contain the location of your installation.
 Copy those settings, not the command itself. Don't share the generated settings
@@ -33,11 +33,10 @@ with colleagues: their installation path will be different.
 
 ### Codex
 
-Open `~/.codex/config.toml` in a text editor (on Windows, look for
-`.codex\config.toml` inside your user folder, for example
-`C:\Users\your-name`). The `~` means your home folder. If you haven't set
-up Codex before, see the [Codex MCP guide](https://developers.openai.com/codex/mcp)
-for how to open its MCP settings or create the configuration file.
+Open `~/.codex/config.toml` in a text editor. The `~` means your home folder.
+If you haven't set up Codex before, see the
+[Codex MCP guide](https://developers.openai.com/codex/mcp) for how to open its
+MCP settings or create the configuration file.
 
 Paste the generated block at the end of the file on a new line. If there is
 already a `[mcp_servers.nadoverse]` block, replace that block rather than

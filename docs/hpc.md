@@ -75,8 +75,9 @@ ssh -T -o BatchMode=yes research-hpc '~/.venvs/nadoverse/bin/nado doctor --json'
 
 Use `claude` or `vscode` instead of `codex` to generate their respective
 snippets; merge the output as described in the [client setup guide](mcp.md).
-Run this from the local nadoverse folder. If you're on Windows, use
-`\.\.venv\Scripts\nado.exe` as shown in the client setup guide.
+Run this from the local `nado-tools` folder on Linux or macOS. If your client is
+on Windows, you can generate the snippet on Linux or macOS, then change its
+command to the path to OpenSSH's `ssh.exe` on your workstation.
 Local nadoverse can be installed without the MCP extra just to generate an SSH
 snippet. The actual MCP extra and analysis packages are needed on the cluster.
 

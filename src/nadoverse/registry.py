@@ -10,6 +10,11 @@ from pathlib import Path
 from typing import Optional
 
 
+def install_command(extra: str) -> str:
+    source = "https://github.com/Milne-Group/nadoverse/archive/refs/heads/main.tar.gz"
+    return f'uv pip install "nadoverse[{extra}] @ {source}"'
+
+
 @dataclass
 class NadoTool:
     name: str
@@ -63,7 +68,7 @@ class NadoTool:
         return None
 
     def install_hint(self) -> str:
-        return f'uv pip install "nadoverse[{self.install_extra}]"'
+        return install_command(self.install_extra)
 
 
 REGISTRY: list[NadoTool] = [
@@ -97,7 +102,7 @@ REGISTRY: list[NadoTool] = [
         repo_url="https://github.com/Milne-Group/PlotNado",
         docs_url=None,
         min_python="3.12",
-        container_image="ghcr.io/milne-group/plotnado:latest",
+        container_image="ghcr.io/alsmith151/plotnado:latest",
     ),
     NadoTool(
         name="TrackNado",
@@ -129,7 +134,7 @@ REGISTRY: list[NadoTool] = [
         repo_url="https://github.com/Milne-Group/BamNado",
         docs_url=None,
         min_python="3.10",
-        container_image="ghcr.io/milne-group/bamnado:latest",
+        container_image="ghcr.io/alsmith151/bamnado:latest",
     ),
     NadoTool(
         name="QuantNado",
@@ -179,7 +184,7 @@ REGISTRY: list[NadoTool] = [
         repo_url="https://github.com/Milne-Group/TabNado",
         docs_url=None,
         min_python="3.12",
-        container_image="ghcr.io/milne-group/tabnado:latest",
+        container_image="ghcr.io/cchahrour/tabnado:latest",
     ),
     NadoTool(
         name="ReguloNado",

@@ -18,12 +18,12 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
-from nadoverse.registry import tool_status
+from nadoverse.registry import install_command, tool_status
 
 try:
     from fastmcp import FastMCP
 except ImportError:
-    raise ImportError('Run: uv pip install "nadoverse[mcp]"')
+    raise ImportError(f"Run: {install_command('mcp')}")
 
 mcp = FastMCP(
     name="nadoverse",
@@ -39,7 +39,7 @@ mcp = FastMCP(
 
 
 def _install_hint(pypi_name: str, extra: str) -> str:
-    return f'{pypi_name} is not installed. Run: uv pip install "nadoverse[{extra}]"'
+    return f"{pypi_name} is not installed. Run: {install_command(extra)}"
 
 
 def _run(cmd: list[str]) -> str:

@@ -16,64 +16,56 @@ You don't need to install the whole toolkit.
 Start here if you've never installed a command-line tool. You don't need Git, an
 AI account, or any sequencing data for this example.
 
-### 1. Download nadoverse and open a terminal
+Use **Linux or macOS**. The example has been tested on Apple Silicon; individual
+tools have their own platform and hardware requirements. Native Windows is not a
+supported setup for the toolkit. If you're on Windows, use a Linux workstation
+or connect to a Linux server through the [HPC guide](docs/hpc.md).
 
-1. [Download the ZIP](https://github.com/Milne-Group/nadoverse/archive/refs/heads/main.zip).
-   Extract it and open the extracted `nadoverse-main` folder. Check that it
-   contains `pyproject.toml`.
-2. Open a terminal in that folder:
-   - **Windows:** In File Explorer, click the address bar, type `powershell`,
-     and press Enter.
-   - **macOS:** Open **Terminal** from Spotlight. Type `cd` followed by a space,
-     drag the extracted folder from Finder into Terminal, and press Return.
-   - **Linux:** In your file manager, look for **Open in Terminal** in the
-     folder's context menu. Or use `cd` with the extracted folder's path.
-3. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) using
-   the instructions for your operating system. uv installs Python for you in
-   the next step, if needed. If your terminal doesn't recognise `uv` after
-   installing, open a new terminal in the same folder and try `uv --version`.
+### 1. Open a terminal and install uv
+
+- **macOS:** Press **Command–Space**, type **Terminal**, and press Return.
+- **Linux:** Open **Terminal** from your applications menu.
+
+Follow the [uv installation instructions](https://docs.astral.sh/uv/getting-started/installation/)
+for your operating system. If `uv --version` isn't recognised after installing,
+close the terminal and open it again. You don't need to install Python separately:
+uv can download Python 3.12 for you.
 
 ### 2. Install PlotNado and check that it works
 
 In that terminal, copy one line at a time and press Enter after each one:
 
 ```sh
+mkdir nado-tools
+cd nado-tools
 uv venv --python 3.12
-uv pip install ".[plotnado]"
+uv pip install "nadoverse[plotnado] @ https://github.com/Milne-Group/nadoverse/archive/refs/heads/main.tar.gz"
 ```
 
-The first command creates a private Python environment in the project folder.
-The second installs nadoverse plus PlotNado, a tool for drawing genomic tracks.
-Keep the quotes around `".[plotnado]"`.
-
-**macOS / Linux:**
+The first two commands make and open a folder for this installation. The third
+sets up a private Python environment in that folder. nadoverse is not yet on
+PyPI, so the last command installs it directly from GitHub alongside PlotNado.
+There's no archive for you to download or unpack. Keep the quotes around the
+package and URL.
 
 ```sh
 .venv/bin/nado doctor
 .venv/bin/nado plot -- --help
 ```
 
-**Windows (PowerShell):**
-
-```powershell
-.\.venv\Scripts\nado.exe doctor
-.\.venv\Scripts\nado.exe plot -- --help
-```
-
 In the first command's table, **PlotNado** should show a check mark. It's normal
 for the other tools to show a cross: you haven't installed them. The second
 command should show PlotNado's help text. It doesn't run an analysis.
 
-**If something goes wrong:** If uv says it can't find the project, check that
-your terminal is in the extracted folder containing `pyproject.toml`. If the
+**If something goes wrong:** If uv can't find a virtual environment, check that
+you ran `uv venv --python 3.12` and are still in the `nado-tools` folder. If the
 install fails, fix that error before running the checks. On a managed computer
 or cluster, ask your IT or HPC support team where software may be installed
 rather than using administrator privileges.
 
-Already have a Python 3.12 or 3.13 environment? You can install there instead
-with `uv pip install ".[plotnado]"` or `python -m pip install ".[plotnado]"`,
-then run `nado doctor` from that active environment. Scripts can use
-`nado doctor --json`.
+Already have a Python 3.12 or 3.13 environment? Run the install command above
+in that environment without creating a new one. You can also use
+`python -m pip install` in place of `uv pip install` there.
 
 ## Connect an agent
 
@@ -88,8 +80,9 @@ the tools run on the cluster.
 
 ## Choose your tools
 
-Replace `plotnado` in the install command with one or more extras, for example
-`uv pip install ".[plotnado,quantnado]"`.
+Replace `plotnado` inside the brackets of the install command with an extra from
+the table, or separate multiple extras with commas (for example,
+`nadoverse[plotnado,quantnado]`).
 
 | Task | Install extra | Entry point |
 | --- | --- | --- |
@@ -111,7 +104,12 @@ Replace `plotnado` in the install command with one or more extras, for example
 - For native CLI flags, use `--` to pass them through nado, for example
   `nado plot -- --help`.
 
+See [platform and container support](docs/platforms.md) before choosing a tool
+for a different machine or cluster.
+
 ## Develop
+
+For development, clone the repository instead of using the quick start above.
 
 ```sh
 uv sync --locked --extra dev --extra mcp

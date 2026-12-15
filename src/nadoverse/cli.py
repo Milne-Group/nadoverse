@@ -16,7 +16,7 @@ from rich.markup import escape
 from rich.table import Table
 
 from nadoverse import __version__
-from nadoverse.registry import NadoTool, find_cli, tool_status
+from nadoverse.registry import NadoTool, find_cli, install_command, tool_status
 
 app = typer.Typer(
     name="nado",
@@ -28,13 +28,12 @@ app = typer.Typer(
 console = Console()
 
 
-def _require_tool(tool: NadoTool, extra_hint: Optional[str] = None) -> None:
+def _require_tool(tool: NadoTool) -> None:
     """Exit with an install hint if the tool's package is not importable."""
     if not tool.is_available():
-        extra = extra_hint or tool.install_extra
         console.print(
             f"[bold red]{tool.name}[/bold red] is not installed.\n"
-            f"Run: [bold]uv pip install \"nadoverse\\[{extra}]\"[/bold]",
+            f"Run: [bold]{escape(tool.install_hint())}[/bold]",
             highlight=False,
         )
         raise typer.Exit(1)
@@ -213,7 +212,7 @@ def mcp_config(
         try:
             version("fastmcp")
         except PackageNotFoundError:
-            typer.echo('MCP support is missing. Run: uv pip install "nadoverse[mcp]"', err=True)
+            typer.echo(f"MCP support is missing. Run: {install_command('mcp')}", err=True)
             raise typer.Exit(1)
         # Keep the venv interpreter path (do not resolve its symlink).
         command = str(Path(sys.executable).absolute())
