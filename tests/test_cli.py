@@ -64,5 +64,7 @@ def test_missing_tool_shows_install_hint(monkeypatch):
         tool = get_tool("seqnado")
         assert tool is not None
         assert not tool.is_available()
-        hint = f'uv pip install "nadoverse[{tool.install_extra}]"'
-        assert hint == 'uv pip install "nadoverse[seqnado]"'
+        assert tool.install_hint() == (
+            'uv pip install "nadoverse[seqnado] @ '
+            'https://github.com/Milne-Group/nadoverse/archive/refs/heads/main.tar.gz"'
+        )

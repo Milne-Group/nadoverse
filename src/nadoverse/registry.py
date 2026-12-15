@@ -1,9 +1,18 @@
 from __future__ import annotations
 
 import json
+import platform
+import shutil
 import sys
 from dataclasses import asdict, dataclass
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 from typing import Optional
+
+
+def install_command(extra: str) -> str:
+    source = "https://github.com/Milne-Group/nadoverse/archive/refs/heads/main.tar.gz"
+    return f'uv pip install "nadoverse[{extra}] @ {source}"'
 
 
 @dataclass
@@ -35,9 +44,8 @@ class NadoTool:
 
     def installed_version(self) -> Optional[str]:
         try:
-            from importlib.metadata import version
             return version(self.pypi_name)
-        except Exception:
+        except PackageNotFoundError:
             return None
 
     def python_compatible(self) -> bool:
@@ -50,6 +58,17 @@ class NadoTool:
         if cap is None:
             return True
         return sys.version_info < cap
+
+    def compatibility_issue(self) -> str | None:
+        if not self.python_compatible():
+            return "Requires Python <3.13"
+        if self.install_extra == "tabnado" and sys.platform == "darwin":
+            if platform.machine() == "x86_64":
+                return "Not available on Intel macOS"
+        return None
+
+    def install_hint(self) -> str:
+        return install_command(self.install_extra)
 
 
 REGISTRY: list[NadoTool] = [
@@ -83,7 +102,7 @@ REGISTRY: list[NadoTool] = [
         repo_url="https://github.com/Milne-Group/PlotNado",
         docs_url=None,
         min_python="3.12",
-        container_image="ghcr.io/milne-group/plotnado:latest",
+        container_image="ghcr.io/alsmith151/plotnado:latest",
     ),
     NadoTool(
         name="TrackNado",
@@ -115,7 +134,7 @@ REGISTRY: list[NadoTool] = [
         repo_url="https://github.com/Milne-Group/BamNado",
         docs_url=None,
         min_python="3.10",
-        container_image="ghcr.io/milne-group/bamnado:latest",
+        container_image="ghcr.io/alsmith151/bamnado:latest",
     ),
     NadoTool(
         name="QuantNado",
@@ -165,7 +184,7 @@ REGISTRY: list[NadoTool] = [
         repo_url="https://github.com/Milne-Group/TabNado",
         docs_url=None,
         min_python="3.12",
-        container_image="ghcr.io/milne-group/tabnado:latest",
+        container_image="ghcr.io/cchahrour/tabnado:latest",
     ),
     NadoTool(
         name="ReguloNado",
@@ -201,3 +220,27 @@ def all_tools() -> list[NadoTool]:
 
 def to_json() -> str:
     return json.dumps([t.to_dict() for t in REGISTRY], indent=2)
+
+
+def find_cli(command: str) -> str | None:
+    """Prefer scripts from this interpreter's environment, even without activation."""
+    environment_bin = str(Path(sys.executable).parent)
+    return shutil.which(command, path=environment_bin) or shutil.which(command)
+
+
+def tool_status() -> list[dict]:
+    """Report installed distributions without importing optional analysis packages."""
+    rows = []
+    for tool in REGISTRY:
+        installed_version = tool.installed_version()
+        issue = tool.compatibility_issue()
+        rows.append({
+            **tool.to_dict(),
+            "installed": installed_version is not None,
+            "version": installed_version,
+            "cli_path": find_cli(tool.cli_command) if tool.cli_command else None,
+            "python_compatible": tool.python_compatible(),
+            "compatibility_issue": issue,
+            "install_hint": tool.install_hint(),
+        })
+    return rows

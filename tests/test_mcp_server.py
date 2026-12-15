@@ -30,12 +30,43 @@ def _import_mcp_server(monkeypatch):
     return importlib.import_module("nadoverse.mcp_server")
 
 
+def test_streamable_http_is_loopback_only(monkeypatch):
+    server = _import_mcp_server(monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["nadoverse-mcp"])
+    monkeypatch.setenv("MCP_TRANSPORT", "http")
+    monkeypatch.setenv("PORT", "8123")
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    calls = []
+    monkeypatch.setattr(server.mcp, "run", lambda **kwargs: calls.append(kwargs))
+
+    server.main()
+
+    assert calls == [{
+        "transport": "streamable-http",
+        "host": "127.0.0.1",
+        "port": 8123,
+        "path": "/mcp",
+        "show_banner": False,
+    }]
+
+
+def test_plotnado_template_disables_interactive_prompts(monkeypatch):
+    server = _import_mcp_server(monkeypatch)
+    monkeypatch.setattr(server.shutil, "which", lambda command: f"/bin/{command}")
+    monkeypatch.setattr(server, "_run", lambda args: args)
+
+    assert server.plotnado_init_template(["toy.bed"], "plot.yaml") == [
+        "plotnado", "init", "--auto", "--output", "plot.yaml", "--genome", "hg38", "toy.bed",
+    ]
+
+
 def test_seqnado_generate_config_uses_non_interactive_cli(monkeypatch, tmp_path):
     mcp_server = _import_mcp_server(monkeypatch)
     output_yaml = tmp_path / "config_atac.yaml"
     calls = []
 
-    def fake_run(args, capture_output, text):
+    def fake_run(args, capture_output, text, stdin):
+        assert stdin == mcp_server.subprocess.DEVNULL
         calls.append(args)
         output_yaml.write_text("genome:\n  name: hg38\n")
         return types.SimpleNamespace(returncode=0, stdout="", stderr="")
