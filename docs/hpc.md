@@ -1,5 +1,11 @@
 # Run nadoverse on HPC without an agent on the cluster
 
+New to your cluster? Ask your research computing help desk for the login
+hostname, how to sign in from your own computer, where your project files
+should live, and which commands you may run on a login node. Follow the
+[README quick start](../README.md#quick-start) on your workstation if you want
+to get familiar with nadoverse before configuring the cluster.
+
 Keep the MCP client and agent on your workstation. An approved SSH connection
 starts the server under your cluster account, beside your data. No agent binary,
 model API access, or listener port is needed on the cluster. MCP results still
@@ -64,11 +70,13 @@ On your workstation, verify the SSH alias and remote environment first. Replace
 
 ```sh
 ssh -T -o BatchMode=yes research-hpc '~/.venvs/nadoverse/bin/nado doctor --json'
-nado mcp-config codex --ssh-host research-hpc --launcher /home/alice/bin/nadoverse-mcp-ssh
+.venv/bin/nado mcp-config codex --ssh-host research-hpc --launcher /home/alice/bin/nadoverse-mcp-ssh
 ```
 
 Use `claude` or `vscode` instead of `codex` to generate their respective
 snippets; merge the output as described in the [client setup guide](mcp.md).
+Run this from the local nadoverse folder. If you're on Windows, use
+`\.\.venv\Scripts\nado.exe` as shown in the client setup guide.
 Local nadoverse can be installed without the MCP extra just to generate an SSH
 snippet. The actual MCP extra and analysis packages are needed on the cluster.
 

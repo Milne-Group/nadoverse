@@ -13,52 +13,78 @@ You don't need to install the whole toolkit.
 
 ## Quick start
 
-Use Python **3.12** (recommended) or **3.13**, and install
-[uv](https://docs.astral.sh/uv/getting-started/installation/). This example
-installs PlotNado into its own environment and checks the setup without needing
-any data:
+Start here if you've never installed a command-line tool. You don't need Git, an
+AI account, or any sequencing data for this example.
+
+### 1. Download nadoverse and open a terminal
+
+1. [Download the ZIP](https://github.com/Milne-Group/nadoverse/archive/refs/heads/main.zip).
+   Extract it and open the extracted `nadoverse-main` folder. Check that it
+   contains `pyproject.toml`.
+2. Open a terminal in that folder:
+   - **Windows:** In File Explorer, click the address bar, type `powershell`,
+     and press Enter.
+   - **macOS:** Open **Terminal** from Spotlight. Type `cd` followed by a space,
+     drag the extracted folder from Finder into Terminal, and press Return.
+   - **Linux:** In your file manager, look for **Open in Terminal** in the
+     folder's context menu. Or use `cd` with the extracted folder's path.
+3. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) using
+   the instructions for your operating system. uv installs Python for you in
+   the next step, if needed. If your terminal doesn't recognise `uv` after
+   installing, open a new terminal in the same folder and try `uv --version`.
+
+### 2. Install PlotNado and check that it works
+
+In that terminal, copy one line at a time and press Enter after each one:
 
 ```sh
-git clone https://github.com/Milne-Group/nadoverse.git
-cd nadoverse
 uv venv --python 3.12
 uv pip install ".[plotnado]"
+```
+
+The first command creates a private Python environment in the project folder.
+The second installs nadoverse plus PlotNado, a tool for drawing genomic tracks.
+Keep the quotes around `".[plotnado]"`.
+
+**macOS / Linux:**
+
+```sh
 .venv/bin/nado doctor
 .venv/bin/nado plot -- --help
 ```
 
-On Windows, use `.venv\Scripts\nado.exe` instead of `.venv/bin/nado`.
-If you already have an active Python 3.12 virtual environment or Conda
-environment, skip `uv venv` and use its `nado` command after installing.
-No uv? In an active virtual environment, `python -m pip install ".[plotnado]"`
-installs the same extra.
+**Windows (PowerShell):**
 
-Use `nado doctor --json` in scripts. The report distinguishes installed Python
-distributions from CLI executables; it doesn't test whether an analysis can run
-with your particular inputs or system dependencies.
+```powershell
+.\.venv\Scripts\nado.exe doctor
+.\.venv\Scripts\nado.exe plot -- --help
+```
+
+In the first command's table, **PlotNado** should show a check mark. It's normal
+for the other tools to show a cross: you haven't installed them. The second
+command should show PlotNado's help text. It doesn't run an analysis.
+
+**If something goes wrong:** If uv says it can't find the project, check that
+your terminal is in the extracted folder containing `pyproject.toml`. If the
+install fails, fix that error before running the checks. On a managed computer
+or cluster, ask your IT or HPC support team where software may be installed
+rather than using administrator privileges.
+
+Already have a Python 3.12 or 3.13 environment? You can install there instead
+with `uv pip install ".[plotnado]"` or `python -m pip install ".[plotnado]"`,
+then run `nado doctor` from that active environment. Scripts can use
+`nado doctor --json`.
 
 ## Connect an agent
 
-From the same checkout and environment, install MCP support alongside the extras
-you want to expose:
+If you use Codex, Claude Code, or VS Code, the [step-by-step MCP setup
+guide](docs/mcp.md) shows how to connect your app and check that it can see the
+tools. MCP is the connection between the app and nadoverse. If you only use
+nadoverse from the terminal, you can skip it.
 
-```sh
-uv pip install ".[mcp,plotnado]"
-.venv/bin/nado mcp-config codex
-```
-
-Replace `codex` with `claude` or `vscode` as needed. The command prints a
-configuration snippet; it doesn't change client settings. See
-[where to paste it and how to verify the connection](docs/mcp.md).
-
-**First request to the agent:** “Call `list_nado_tools` and tell me which tools
-are installed. Don't run an analysis yet.” This confirms the connection and
-which extras are available. See the [MCP tool reference](docs/tools.md) for
-tool names and the [agent guide](AGENTS.md) for how to use them.
-
-When your data is on a cluster, you can keep the agent on your workstation and
-launch nadoverse over SSH without exposing an HTTP port. Use the scheduler for
-long jobs rather than leaving an MCP call open. See the [HPC guide](docs/hpc.md).
+If your files are on a computing cluster, start with the [HPC guide](docs/hpc.md)
+and your site's help desk. You can keep the agent on your workstation while
+the tools run on the cluster.
 
 ## Choose your tools
 
