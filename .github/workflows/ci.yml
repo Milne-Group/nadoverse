@@ -27,15 +27,16 @@ jobs:
       - name: pytest
         run: pytest tests/ -v
 
-  registry-only:
-    # Smoke test: bare install (no extras) — registry and CLI import without errors
+  mcp:
+    # Verify the real client/server handshake without installing analysis packages.
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-      - run: pip install -e ".[dev]"
-      - run: python -c "from nadoverse.registry import REGISTRY; print(len(REGISTRY), 'tools')"
-      - run: nado --help
-      - run: pytest tests/test_registry.py -v
+          python-version: ${{ matrix.python-version }}
+      - run: pip install -e ".[dev,mcp]"
+      - run: pytest tests/ -v

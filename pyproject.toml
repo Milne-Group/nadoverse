@@ -57,7 +57,7 @@ nado         = "nadoverse.cli:app"
 nadoverse-mcp = "nadoverse.mcp_server:main"
 
 [project.urls]
-Repository = "https://github.com/alsmith151/nadoverse"
+Repository = "https://github.com/Milne-Group/nadoverse"
 
 [tool.hatch.version]
 path = "src/nadoverse/__init__.py"
@@ -72,6 +72,10 @@ packages = ["src/nadoverse"]
 testpaths = ["tests"]
 
 [tool.uv]
+conflicts = [
+    [{ extra = "regulonado" }, { extra = "seqnado" }],
+    [{ extra = "regulonado" }, { extra = "all" }],
+]
 environments = [
     "sys_platform != 'darwin' or platform_machine != 'x86_64'",
 ]

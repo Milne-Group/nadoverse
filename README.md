@@ -3,11 +3,15 @@
 Unified installer, CLI, and MCP server for the **\*Nado** bioinformatics toolkit.
 
 ```bash
-uv venv .venv --python 3.12
-source .venv/bin/activate
-uv pip install "nadoverse[seqnado,plotnado,quantnado]"
-nado doctor
+# From this repository checkout:
+uv venv --python 3.12
+uv pip install ".[mcp,plotnado]"
+.venv/bin/nado doctor
+.venv/bin/nado mcp-config codex  # or: claude / vscode
 ```
+
+See [MCP client setup](docs/mcp.md) for where to paste the generated configuration,
+and [HPC setup](docs/hpc.md) for SSH, offline installation and Slurm.
 
 ## Included Tools
 
@@ -24,14 +28,15 @@ nado doctor
 
 ## Requirements
 
-- Python 3.12 or newer for `nadoverse`.
+- Python 3.12 or 3.13 for `nadoverse`.
 - Python 3.12 is the safest environment for all current extras.
 - TabNado currently requires Python `<3.13`; `nado doctor` reports this compatibility status.
 - ReguloNado currently requires Python `<3.13`; `nado doctor` reports this compatibility status.
 
 ## Install With uv
 
-Install one or more tools into the active environment:
+From a checkout, install one or more extras with `uv pip install ".[seqnado,plotnado]"`.
+For a published release, use the package name instead:
 
 ```bash
 uv pip install "nadoverse[seqnado]"
@@ -44,7 +49,7 @@ Install the main published toolset:
 uv pip install "nadoverse[all]"
 ```
 
-`all` excludes TabNado and ReguloNado because they currently require Python `<3.13`; ReguloNado is also installed directly from GitHub and pulls large model-training dependencies. Install them separately on a compatible Python 3.12 environment:
+`all` excludes TabNado and ReguloNado because they currently require Python `<3.13`; ReguloNado is also installed directly from GitHub. Use a separate Python 3.12 environment for ReguloNado: it and SeqNado (also included in `all`) currently require incompatible Pandera versions.
 
 ```bash
 uv pip install "nadoverse[tabnado]"
@@ -85,6 +90,7 @@ conda install -c conda-forge uv
 
 ```bash
 nado doctor               # show tools, installed versions, and compatibility
+nado doctor --json        # machine-readable environment and tool diagnostics
 nado seq    [args...]     # SeqNado
 nado plot   [args...]     # PlotNado
 nado track  [args...]     # TrackNado
@@ -110,23 +116,9 @@ nado doctor
 
 ## MCP Server
 
-The `nadoverse-mcp` server exposes *Nado tools for MCP hosts such as Claude Code.
-
-```bash
-uv pip install "nadoverse[mcp]"
-```
-
-Add this server to `~/.claude/mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "nadoverse": {
-      "command": "nadoverse-mcp"
-    }
-  }
-}
-```
+Start with the [MCP setup guide](docs/mcp.md) for Codex, Claude Code and VS Code.
+The default transport is stdio: the client launches the server in the configured
+environment. On HPC, the client can launch it through [SSH](docs/hpc.md).
 
 Available MCP tools:
 
@@ -219,10 +211,10 @@ The MCP server imports tool packages lazily. This means `nadoverse-mcp` can star
 ## Development
 
 ```bash
-git clone https://github.com/alsmith151/nadoverse
+git clone https://github.com/Milne-Group/nadoverse
 cd nadoverse
-uv sync --extra dev --extra mcp
-uv run pytest
+uv sync --locked --extra dev --extra mcp
+uv run --no-sync pytest
 ```
 
 Run a focused check while editing:
