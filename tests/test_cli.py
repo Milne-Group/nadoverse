@@ -52,6 +52,30 @@ def test_subcommand_help_exits_zero():
         )
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Uses a POSIX shell launcher")
+def test_plot_launches_from_environment_scripts_off_path(monkeypatch, tmp_path, capfd):
+    from typer.testing import CliRunner
+
+    from nadoverse import cli
+
+    launcher = tmp_path / "plotnado"
+    launcher.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\nexit 7\n')
+    launcher.chmod(0o755)
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "python"))
+    monkeypatch.setattr(cli.NadoTool, "installed_version", lambda self: "0.3.4")
+
+    def unexpected_import(tool):
+        pytest.fail(f"Dispatch tried to import {tool.name} in the parent process")
+
+    monkeypatch.setattr(cli.NadoTool, "is_available", unexpected_import)
+
+    result = CliRunner().invoke(cli.app, ["plot", "--", "--help"])
+
+    assert result.exit_code == 7
+    assert capfd.readouterr().out.strip() == "--help"
+
+
 def test_missing_tool_shows_install_hint(monkeypatch):
     """When a tool isn't installed, the CLI prints the install hint."""
     import importlib

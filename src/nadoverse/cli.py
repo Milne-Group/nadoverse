@@ -29,8 +29,8 @@ console = Console()
 
 
 def _require_tool(tool: NadoTool) -> None:
-    """Exit with an install hint if the tool's package is not importable."""
-    if not tool.is_available():
+    """Check installation without importing the package in the parent process."""
+    if tool.installed_version() is None:
         console.print(
             f"[bold red]{tool.name}[/bold red] is not installed.\n"
             f"Run: [bold]{escape(tool.install_hint())}[/bold]",
@@ -47,7 +47,11 @@ def _dispatch(tool: NadoTool, args: list[str], subcommand: Optional[str] = None)
     if executable is None:
         typer.echo(f"{command} executable not found. Run: {tool.install_hint()}", err=True)
         raise typer.Exit(1)
-    result = subprocess.run([executable, *args])
+    try:
+        result = subprocess.run([executable, *args])
+    except FileNotFoundError:
+        typer.echo(f"Could not launch {tool.name}: {executable} not found or unusable.", err=True)
+        raise typer.Exit(1) from None
     raise typer.Exit(result.returncode)
 
 
