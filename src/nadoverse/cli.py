@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
+import sysconfig
 from typing import Optional
 
 import typer
 from rich.console import Console
 from rich.table import Table
+from rich.text import Text
 
 from nadoverse.registry import REGISTRY, NadoTool
 
@@ -21,8 +24,8 @@ console = Console()
 
 
 def _require_tool(tool: NadoTool, extra_hint: Optional[str] = None) -> None:
-    """Exit with an install hint if the tool's package is not importable."""
-    if not tool.is_available():
+    """Check installation without importing the package in the parent process."""
+    if tool.installed_version() is None:
         extra = extra_hint or tool.install_extra
         console.print(
             f"[bold red]{tool.name}[/bold red] is not installed.\n"
@@ -35,8 +38,14 @@ def _require_tool(tool: NadoTool, extra_hint: Optional[str] = None) -> None:
 def _dispatch(tool: NadoTool, args: list[str], subcommand: Optional[str] = None) -> None:
     """Check availability then exec the tool's CLI entrypoint."""
     _require_tool(tool)
-    cmd = [subcommand or tool.cli_command, *args]
-    result = subprocess.run(cmd)
+    command = subcommand or tool.cli_command
+    # An absolute invocation of nado does not put its environment on PATH.
+    executable = shutil.which(command, path=sysconfig.get_path("scripts")) or command
+    try:
+        result = subprocess.run([executable, *args])
+    except FileNotFoundError:
+        console.print(f"Could not launch {tool.name}: executable {command!r} not found.")
+        raise typer.Exit(1) from None
     raise typer.Exit(result.returncode)
 
 
@@ -135,11 +144,10 @@ def doctor() -> None:
     table.add_column("Status")
 
     for tool in REGISTRY:
-        available = tool.is_available()
-        version = tool.installed_version() or "—"
+        version = tool.installed_version()
         compat = tool.python_compatible()
 
-        if not available:
+        if version is None:
             status = f'uv pip install "nadoverse[{tool.install_extra}]"'
             marker = "[red]✗[/red]"
             version = "—"
@@ -156,6 +164,6 @@ def doctor() -> None:
             status = "OK"
             marker = "[green]✓[/green]"
 
-        table.add_row(tool.name, tool.install_extra, marker, version, status)
+        table.add_row(tool.name, tool.install_extra, marker, version, Text(status))
 
     console.print(table)
