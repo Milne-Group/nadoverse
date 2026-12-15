@@ -19,7 +19,13 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install nadoverse with all extras
-        run: pip install -e ".[all,dev]"
+        # MCCNado 0.1.5 locks ethnum 1.5.2, which fails on Rust 1.97+.
+        # Remove this pin once MCCNado ships a fixed source distribution.
+        env:
+          RUSTUP_TOOLCHAIN: "1.96.0"
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          pip install -e ".[all,dev]"
 
       - name: nado doctor
         run: nado doctor
