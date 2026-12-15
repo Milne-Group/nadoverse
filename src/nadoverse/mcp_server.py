@@ -16,7 +16,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from nadoverse.registry import install_command, tool_status
 
@@ -56,6 +56,32 @@ def _require_cli(command: str, pypi_name: str, extra: str) -> None:
         raise RuntimeError(_install_hint(pypi_name, extra))
 
 
+# ─── BamNado helpers ─────────────────────────────────────────────────────────
+#
+# Targets the bamnado 0.9 CLI. Every command that reads BAMs shares the same
+# read-filter flags, and both coverage commands share the same coverage flags,
+# so the MCP tools take those as keyword arguments and pass them through here.
+
+BamStrand = Literal["both", "forward", "reverse"]
+BamNormalize = Literal["raw", "cpm", "rpkm"]
+BamNormMethod = Literal["tmm", "csaw-background", "cpm", "median-of-ratios", "spike-in"]
+
+_READ_FILTER_KEYS = (
+    "strand", "proper_pairs", "min_mapq", "min_length", "max_length",
+    "min_fragment_len", "max_fragment_len", "blacklist", "barcode_allowlist",
+    "read_group", "tag", "tag_value", "ignore_duplicates", "ignore_secondary",
+    "ignore_supplementary",
+)
+_COVERAGE_KEYS = (
+    "bin_size", "normalize", "scale_factor", "fragment_counts", "shift",
+    "truncate", "ignore_scaffolds", "threads",
+)
+
+
+def _pick(values: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
+    return {key: values[key] for key in keys}
+
+
 def _add_read_filter_args(
     args: list[str],
     *,
@@ -71,7 +97,12 @@ def _add_read_filter_args(
     read_group: Optional[str] = None,
     tag: Optional[str] = None,
     tag_value: Optional[str] = None,
+    ignore_duplicates: bool = False,
+    ignore_secondary: bool = False,
+    ignore_supplementary: bool = False,
 ) -> None:
+    if tag_value and not tag:
+        raise ValueError("tag_value requires tag.")
     args += [
         "--strand", strand,
         "--min-mapq", str(min_mapq),
@@ -94,6 +125,12 @@ def _add_read_filter_args(
         args += ["--tag", tag]
     if tag_value:
         args += ["--tag-value", tag_value]
+    if ignore_duplicates:
+        args.append("--ignore-duplicates")
+    if ignore_secondary:
+        args.append("--ignore-secondary")
+    if ignore_supplementary:
+        args.append("--ignore-supplementary")
 
 
 def _add_coverage_args(
@@ -123,6 +160,18 @@ def _add_coverage_args(
         args.append("--ignore-scaffolds")
 
 
+def _run_json(cmd: list[str], output_path: Optional[str] = None) -> dict[str, Any]:
+    """Run a CLI that prints JSON to stdout; optionally save that JSON to a file."""
+    stdout = _run(cmd)
+    try:
+        result = json.loads(stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"Expected JSON from {' '.join(cmd[:2])}, got: {stdout[:500]}") from exc
+    if output_path:
+        Path(output_path).write_text(json.dumps(result, indent=2) + "\n")
+    return result
+
+
 # ─── Registry ────────────────────────────────────────────────────────────────
 
 @mcp.tool(
@@ -137,13 +186,21 @@ def list_nado_tools() -> str:
 
 
 # ─── BamNado ─────────────────────────────────────────────────────────────────
+#
+# Typical normalised-track workflow:
+#   1. bamnado_split_exogenous   — (spike-in only) separate exogenous reads
+#   2. bamnado_bam_normalize     — between-sample scale factors (TMM/csaw/DESeq2/spike-in)
+#   3. bamnado_bam_coverage      — one BigWig per sample with scale_factor from step 2
+#   4. bamnado_bigwig_aggregate  — merge replicates (mean/median/...)
+#   5. bamnado_bigwig_compare    — treatment vs control (log-ratio, subtraction, ratio)
 
 @mcp.tool(
     description=(
-        "Extract per-bin coverage signal for one chromosome from a sorted, indexed BAM file. "
-        "Returns a float32 array of length chrom_size // bin_size. "
-        "Use scale_factor = 1e6 / total_mapped_reads for CPM normalisation. "
-        "Call list_nado_tools first to confirm bamnado is installed."
+        "Extract per-bin coverage signal for one chromosome from a sorted, indexed BAM "
+        "file via the BamNado Python bindings. Returns signal values in memory, so use "
+        "a coarse bin_size for large chromosomes; write a BigWig with "
+        "bamnado_bam_coverage instead for genome-wide work. Read filters default to "
+        "accepting all reads (min_mapq=0, min_length=0)."
     ),
     annotations={"readOnlyHint": True, "destructiveHint": False},
 )
@@ -154,35 +211,68 @@ def bamnado_get_signal(
     scale_factor: float = 1.0,
     use_fragment: bool = False,
     ignore_scaffold_chromosomes: bool = True,
+    strand: BamStrand = "both",
+    proper_pairs: bool = False,
+    min_mapq: int = 0,
+    min_length: int = 0,
+    max_length: int = 1000,
+    min_fragment_len: Optional[int] = None,
+    max_fragment_len: Optional[int] = None,
+    blacklist: Optional[str] = None,
+    barcodes: Optional[list[str]] = None,
+    read_group: Optional[str] = None,
+    tag: Optional[str] = None,
+    tag_value: Optional[str] = None,
 ) -> dict[str, Any]:
     """
     Args:
-        bam_path: Absolute path to a sorted, indexed BAM file. A corresponding
-            .bai index file must exist alongside it (run `samtools index` first).
-        chromosome: Exact contig name as it appears in the BAM header. Use
-            `samtools view -H sample.bam | grep '^@SQ'` to list valid names.
-            UCSC-style uses 'chr1'; Ensembl-style uses '1'.
-        bin_size: Coverage bin width in base pairs. Smaller values give finer
-            resolution but produce a larger array. 50 for fine ChIP signal,
-            200 for broad chromatin domains.
-        scale_factor: Linear multiplier applied to every bin value after counting.
-            Use 1e6 / total_mapped_reads for CPM normalisation; default 1.0
-            returns raw read counts.
-        use_fragment: If True, count paired-end fragment spans (insert size)
-            rather than individual read alignments. Use True for ATAC-seq
-            fragment-mode coverage; False for single-end or read-level counting.
-        ignore_scaffold_chromosomes: If True, skip non-standard contigs such as
-            chrUn_*, *_random, and EBV. Recommended True for standard analyses.
+        bam_path: Absolute path to a sorted, indexed BAM file (.bai alongside).
+        chromosome: Exact contig name from the BAM header ('chr1' or '1').
+        bin_size: Coverage bin width in bp. 50 for fine ChIP signal, 1000+ for
+            whole-chromosome overviews (the full array is returned).
+        scale_factor: Multiplier applied to every bin. Use a scale factor from
+            bamnado_bam_normalize, or 1e6 / mapped_reads for CPM. 1.0 = raw counts.
+        use_fragment: Count paired-end fragment spans instead of individual reads
+            (ATAC-seq / paired ChIP).
+        ignore_scaffold_chromosomes: Skip chrUn_*, *_random, EBV and similar.
+        strand: both, forward, or reverse.
+        proper_pairs: Keep only properly paired reads.
+        min_mapq: Minimum mapping quality.
+        min_length: Minimum read length in bp.
+        max_length: Maximum read length in bp.
+        min_fragment_len: Minimum paired-end fragment length.
+        max_fragment_len: Maximum paired-end fragment length.
+        blacklist: BED file of regions to exclude.
+        barcodes: Cell barcodes (CB tag) to keep.
+        read_group: Keep only reads from this read group.
+        tag: Keep only reads carrying this two-letter SAM tag.
+        tag_value: Required value for tag.
 
     Returns:
-        Dict with 'chromosome' (str), 'bin_size' (int), 'n_bins' (int),
-        and 'signal' (list[float]) — one float per bin across the chromosome.
+        Dict with 'chromosome', 'bin_size', 'n_bins', 'total', 'max' and
+        'signal' (one float per bin across the chromosome).
     """
     try:
-        from bamnado import get_signal_for_chromosome
+        from bamnado import ReadFilter, get_signal_for_chromosome
     except ImportError:
         raise RuntimeError(_install_hint("bamnado", "bamnado"))
+    if tag_value and not tag:
+        raise ValueError("tag_value requires tag.")
 
+    read_filter = ReadFilter(
+        min_mapq=min_mapq,
+        proper_pair=proper_pairs,
+        min_length=min_length,
+        max_length=max_length,
+        strand=strand,
+        min_fragment_length=min_fragment_len,
+        max_fragment_length=max_fragment_len,
+        blacklist_bed=blacklist,
+        whitelisted_barcodes=barcodes,
+        read_group=read_group,
+        filter_tag=tag,
+        filter_tag_value=tag_value,
+    )
     arr = get_signal_for_chromosome(
         bam_path=bam_path,
         chromosome_name=chromosome,
@@ -190,22 +280,26 @@ def bamnado_get_signal(
         scale_factor=scale_factor,
         use_fragment=use_fragment,
         ignore_scaffold_chromosomes=ignore_scaffold_chromosomes,
+        read_filter=read_filter,
     )
     return {
         "chromosome": chromosome,
         "bin_size": bin_size,
         "n_bins": len(arr),
+        "total": float(arr.sum()) if len(arr) else 0.0,
+        "max": float(arr.max()) if len(arr) else 0.0,
         "signal": arr.tolist(),
     }
 
 
 @mcp.tool(
     description=(
-        "Generate a bedGraph or BigWig coverage track from one sorted, indexed BAM file "
-        "using `bamnado bam-coverage`. Output format is inferred from output_path: "
-        ".bedgraph/.bdg writes bedGraph; .bw/.bigwig writes BigWig. "
-        "For ATAC-seq, set fragment_counts=True and optionally use "
-        "min_fragment_len/max_fragment_len to restrict fragment classes."
+        "Generate a bedGraph or BigWig coverage track from one sorted, indexed BAM "
+        "using `bamnado bam-coverage`. Format follows output_path's extension "
+        "(.bw/.bigwig or .bedgraph/.bdg). For between-sample comparisons, get a "
+        "scale_factor from bamnado_bam_normalize and leave normalize='raw'. For "
+        "ATAC-seq set fragment_counts=True; restrict fragment classes with "
+        "min_fragment_len/max_fragment_len."
     ),
     annotations={"readOnlyHint": False, "destructiveHint": False},
 )
@@ -213,14 +307,14 @@ def bamnado_bam_coverage(
     bam_path: str,
     output_path: str,
     bin_size: Optional[int] = 50,
-    normalize: str = "raw",
+    normalize: BamNormalize = "raw",
     scale_factor: Optional[float] = None,
     fragment_counts: bool = False,
     shift: str = "0,0,0,0",
     truncate: Optional[str] = None,
     ignore_scaffolds: bool = False,
     threads: int = 6,
-    strand: str = "both",
+    strand: BamStrand = "both",
     proper_pairs: bool = False,
     min_mapq: int = 20,
     min_length: int = 20,
@@ -232,14 +326,17 @@ def bamnado_bam_coverage(
     read_group: Optional[str] = None,
     tag: Optional[str] = None,
     tag_value: Optional[str] = None,
+    ignore_duplicates: bool = False,
+    ignore_secondary: bool = False,
+    ignore_supplementary: bool = False,
 ) -> str:
     """
     Args:
-        bam_path: Path to a sorted, indexed BAM file.
+        bam_path: Sorted, indexed BAM file.
         output_path: Destination bedGraph or BigWig path. Extension controls format.
-        bin_size: Coverage bin width in bp. Use 10-50 for fine signal, 100+ for quick tests.
-        normalize: Signal normalisation: raw, cpm, or rpkm.
-        scale_factor: Optional multiplier applied to final signal values.
+        bin_size: Coverage bin width in bp. 10-50 for fine signal, 100+ for quick tests.
+        normalize: raw, cpm, or rpkm. Use raw with scale_factor from bamnado_bam_normalize.
+        scale_factor: Multiplier applied to final signal values.
         fragment_counts: Count paired-end fragment spans instead of individual reads.
         shift: Read/fragment end shifts as L,R,FL,FR. Default is no shift.
         truncate: Trim read/fragment ends as L,R,FL,FR.
@@ -248,58 +345,34 @@ def bamnado_bam_coverage(
         strand: both, forward, or reverse.
         proper_pairs: Keep only properly paired reads.
         min_mapq: Minimum mapping quality.
-        min_length: Minimum read length.
-        max_length: Maximum read length.
-        min_fragment_len: Minimum paired-end fragment length.
-        max_fragment_len: Maximum paired-end fragment length.
-        blacklist: Optional BED file of regions to exclude.
-        barcode_allowlist: Optional file of barcodes to retain, one per line.
-        read_group: Optional read group to retain.
-        tag: Optional SAM tag to filter on.
-        tag_value: Required tag value when tag is set.
+        min_length: Minimum read length in bp.
+        max_length: Maximum read length in bp.
+        min_fragment_len: Minimum paired-end fragment length (TLEN).
+        max_fragment_len: Maximum paired-end fragment length (TLEN).
+        blacklist: BED file of regions to exclude.
+        barcode_allowlist: Text file of barcodes (CB tag) to keep, one per line.
+        read_group: Keep only reads from this read group.
+        tag: Keep only reads carrying this two-letter SAM tag.
+        tag_value: Required value for tag.
+        ignore_duplicates: Exclude PCR/optical duplicates (needs duplicate-marked BAM).
+        ignore_secondary: Exclude secondary alignments.
+        ignore_supplementary: Exclude supplementary alignments.
     """
     _require_cli("bamnado", "bamnado", "bamnado")
-    args = [
-        "bamnado", "bam-coverage",
-        "--bam", bam_path,
-        "--output", output_path,
-    ]
-    _add_coverage_args(
-        args,
-        bin_size=bin_size,
-        normalize=normalize,
-        scale_factor=scale_factor,
-        fragment_counts=fragment_counts,
-        shift=shift,
-        truncate=truncate,
-        ignore_scaffolds=ignore_scaffolds,
-        threads=threads,
-    )
-    _add_read_filter_args(
-        args,
-        strand=strand,
-        proper_pairs=proper_pairs,
-        min_mapq=min_mapq,
-        min_length=min_length,
-        max_length=max_length,
-        min_fragment_len=min_fragment_len,
-        max_fragment_len=max_fragment_len,
-        blacklist=blacklist,
-        barcode_allowlist=barcode_allowlist,
-        read_group=read_group,
-        tag=tag,
-        tag_value=tag_value,
-    )
-
+    args = ["bamnado", "bam-coverage", "--bam", bam_path, "--output", output_path]
+    params = locals()
+    _add_coverage_args(args, **_pick(params, _COVERAGE_KEYS))
+    _add_read_filter_args(args, **_pick(params, _READ_FILTER_KEYS))
     output = _run(args)
     return output or f"Coverage written to {output_path}"
 
 
+
 @mcp.tool(
     description=(
-        "Merge coverage from multiple sorted, indexed BAM files into one bedGraph "
-        "or BigWig using `bamnado multi-bam-coverage`. Output format is inferred "
-        "from output_path."
+        "Merge coverage from multiple sorted, indexed BAM files (e.g. technical "
+        "replicates) into one bedGraph or BigWig using `bamnado multi-bam-coverage`. "
+        "To average already-normalised samples, prefer bamnado_bigwig_aggregate."
     ),
     annotations={"readOnlyHint": False, "destructiveHint": False},
 )
@@ -307,14 +380,14 @@ def bamnado_multi_bam_coverage(
     bam_paths: list[str],
     output_path: str,
     bin_size: Optional[int] = 50,
-    normalize: str = "raw",
+    normalize: BamNormalize = "raw",
     scale_factor: Optional[float] = None,
     fragment_counts: bool = False,
     shift: str = "0,0,0,0",
     truncate: Optional[str] = None,
     ignore_scaffolds: bool = False,
     threads: int = 6,
-    strand: str = "both",
+    strand: BamStrand = "both",
     proper_pairs: bool = False,
     min_mapq: int = 20,
     min_length: int = 20,
@@ -326,14 +399,17 @@ def bamnado_multi_bam_coverage(
     read_group: Optional[str] = None,
     tag: Optional[str] = None,
     tag_value: Optional[str] = None,
+    ignore_duplicates: bool = False,
+    ignore_secondary: bool = False,
+    ignore_supplementary: bool = False,
 ) -> str:
     """
     Args:
         bam_paths: Input BAM files to merge into one coverage track.
         output_path: Destination bedGraph or BigWig path.
         bin_size: Coverage bin width in bp.
-        normalize: Signal normalisation: raw, cpm, or rpkm.
-        scale_factor: Optional multiplier applied to final signal values.
+        normalize: raw, cpm, or rpkm.
+        scale_factor: Multiplier applied to final signal values.
         fragment_counts: Count paired-end fragment spans instead of individual reads.
         shift: Read/fragment end shifts as L,R,FL,FR.
         truncate: Trim read/fragment ends as L,R,FL,FR.
@@ -342,54 +418,144 @@ def bamnado_multi_bam_coverage(
         strand: both, forward, or reverse.
         proper_pairs: Keep only properly paired reads.
         min_mapq: Minimum mapping quality.
-        min_length: Minimum read length.
-        max_length: Maximum read length.
-        min_fragment_len: Minimum paired-end fragment length.
-        max_fragment_len: Maximum paired-end fragment length.
-        blacklist: Optional BED file of regions to exclude.
-        barcode_allowlist: Optional file of barcodes to retain, one per line.
-        read_group: Optional read group to retain.
-        tag: Optional SAM tag to filter on.
-        tag_value: Required tag value when tag is set.
+        min_length: Minimum read length in bp.
+        max_length: Maximum read length in bp.
+        min_fragment_len: Minimum paired-end fragment length (TLEN).
+        max_fragment_len: Maximum paired-end fragment length (TLEN).
+        blacklist: BED file of regions to exclude.
+        barcode_allowlist: Text file of barcodes (CB tag) to keep, one per line.
+        read_group: Keep only reads from this read group.
+        tag: Keep only reads carrying this two-letter SAM tag.
+        tag_value: Required value for tag.
+        ignore_duplicates: Exclude PCR/optical duplicates (needs duplicate-marked BAM).
+        ignore_secondary: Exclude secondary alignments.
+        ignore_supplementary: Exclude supplementary alignments.
     """
     _require_cli("bamnado", "bamnado", "bamnado")
+    if not bam_paths:
+        raise ValueError("bam_paths must contain at least one BAM file.")
     args = ["bamnado", "multi-bam-coverage", "--output", output_path]
     for bam in bam_paths:
         args += ["--bams", bam]
-    _add_coverage_args(
-        args,
-        bin_size=bin_size,
-        normalize=normalize,
-        scale_factor=scale_factor,
-        fragment_counts=fragment_counts,
-        shift=shift,
-        truncate=truncate,
-        ignore_scaffolds=ignore_scaffolds,
-        threads=threads,
-    )
-    _add_read_filter_args(
-        args,
-        strand=strand,
-        proper_pairs=proper_pairs,
-        min_mapq=min_mapq,
-        min_length=min_length,
-        max_length=max_length,
-        min_fragment_len=min_fragment_len,
-        max_fragment_len=max_fragment_len,
-        blacklist=blacklist,
-        barcode_allowlist=barcode_allowlist,
-        read_group=read_group,
-        tag=tag,
-        tag_value=tag_value,
-    )
+    params = locals()
+    _add_coverage_args(args, **_pick(params, _COVERAGE_KEYS))
+    _add_read_filter_args(args, **_pick(params, _READ_FILTER_KEYS))
     output = _run(args)
     return output or f"Coverage written to {output_path}"
 
 
+
 @mcp.tool(
     description=(
-        "Compare two BigWig files bin by bin using `bamnado bigwig-compare`. "
-        "comparison must be subtraction, ratio, or log-ratio."
+        "Compute between-sample scaling factors from BAM files using "
+        "`bamnado bam-normalize`. Methods: csaw-background (default; TMM on large "
+        "background bins, robust for ChIP/CUT&Tag with differing enrichment), tmm, "
+        "median-of-ratios (DESeq2-style), cpm (depth only), spike-in (needs "
+        "exogenous_prefix). Returns JSON with sample_names, library_sizes, "
+        "norm_factors and scale_factors; pass each scale factor to "
+        "bamnado_bam_coverage(scale_factor=...) or all of them to "
+        "bamnado_bigwig_aggregate(scale_factors=...). Reads every BAM: run on the "
+        "cluster for large inputs."
+    ),
+    annotations={"readOnlyHint": False, "destructiveHint": False},
+)
+def bamnado_bam_normalize(
+    bam_paths: Optional[list[str]] = None,
+    sample_sheet: Optional[str] = None,
+    method: BamNormMethod = "csaw-background",
+    bin_size: int = 10000,
+    exclude_top_percent: float = 5.0,
+    reference_sample: Optional[str] = None,
+    logratio_trim: float = 0.3,
+    sum_trim: float = 0.05,
+    exogenous_prefix: Optional[str] = None,
+    fragment_counts: bool = False,
+    ignore_scaffolds: bool = False,
+    counts_out: Optional[str] = None,
+    output_path: Optional[str] = None,
+    strand: BamStrand = "both",
+    proper_pairs: bool = False,
+    min_mapq: int = 20,
+    min_length: int = 20,
+    max_length: int = 1000,
+    min_fragment_len: Optional[int] = None,
+    max_fragment_len: Optional[int] = None,
+    blacklist: Optional[str] = None,
+    barcode_allowlist: Optional[str] = None,
+    read_group: Optional[str] = None,
+    tag: Optional[str] = None,
+    tag_value: Optional[str] = None,
+    ignore_duplicates: bool = False,
+    ignore_secondary: bool = False,
+    ignore_supplementary: bool = False,
+) -> dict[str, Any]:
+    """
+    Args:
+        bam_paths: BAM files, one per sample. Sample names are the file stems.
+        sample_sheet: CSV with `sample` and `bam` columns. Alternative to bam_paths.
+        method: csaw-background, tmm, median-of-ratios, cpm, or spike-in.
+        bin_size: Background window size in bp (ignored for spike-in).
+        exclude_top_percent: Percent of highest-count bins dropped (csaw-background).
+        reference_sample: Sample name to use as the TMM reference.
+        logratio_trim: TMM trim fraction for M-values.
+        sum_trim: TMM trim fraction for A-values.
+        exogenous_prefix: Spike-in contig prefix, e.g. 'dm6_' (method='spike-in').
+        fragment_counts: Count paired-end fragments instead of reads.
+        ignore_scaffolds: Skip scaffold/unplaced chromosomes.
+        counts_out: Optional TSV path for the bin count matrix (QC, M-A plots).
+        output_path: Optional path to also save the JSON result.
+        strand: both, forward, or reverse.
+        proper_pairs: Keep only properly paired reads.
+        min_mapq: Minimum mapping quality.
+        min_length: Minimum read length in bp.
+        max_length: Maximum read length in bp.
+        min_fragment_len: Minimum paired-end fragment length (TLEN).
+        max_fragment_len: Maximum paired-end fragment length (TLEN).
+        blacklist: BED file of regions to exclude.
+        barcode_allowlist: Text file of barcodes (CB tag) to keep, one per line.
+        read_group: Keep only reads from this read group.
+        tag: Keep only reads carrying this two-letter SAM tag.
+        tag_value: Required value for tag.
+        ignore_duplicates: Exclude PCR/optical duplicates (needs duplicate-marked BAM).
+        ignore_secondary: Exclude secondary alignments.
+        ignore_supplementary: Exclude supplementary alignments.
+    """
+    _require_cli("bamnado", "bamnado", "bamnado")
+    if bool(bam_paths) == bool(sample_sheet):
+        raise ValueError("Provide exactly one of bam_paths or sample_sheet.")
+    if method == "spike-in" and not exogenous_prefix:
+        raise ValueError("method='spike-in' requires exogenous_prefix.")
+    args = ["bamnado", "bam-normalize", "--method", method, "--format", "json"]
+    for bam in bam_paths or []:
+        args += ["--bams", bam]
+    if sample_sheet:
+        args += ["--sample-sheet", sample_sheet]
+    args += [
+        "--bin-size", str(bin_size),
+        "--exclude-top-percent", str(exclude_top_percent),
+        "--logratio-trim", str(logratio_trim),
+        "--sum-trim", str(sum_trim),
+    ]
+    if reference_sample:
+        args += ["--reference-sample", reference_sample]
+    if exogenous_prefix:
+        args += ["--exogenous-prefix", exogenous_prefix]
+    if fragment_counts:
+        args.append("--fragment-counts")
+    if ignore_scaffolds:
+        args.append("--ignore-scaffolds")
+    if counts_out:
+        args += ["--counts-out", counts_out]
+    _add_read_filter_args(args, **_pick(locals(), _READ_FILTER_KEYS))
+    return _run_json(args, output_path)
+
+
+
+@mcp.tool(
+    description=(
+        "Compare two BigWig files bin by bin using `bamnado bigwig-compare` "
+        "(e.g. treatment vs input/control). comparison: subtraction, ratio, or "
+        "log-ratio; set pseudocount for ratio/log-ratio to avoid division by zero."
     ),
     annotations={"readOnlyHint": False, "destructiveHint": False},
 )
@@ -397,9 +563,8 @@ def bamnado_bigwig_compare(
     bw1: str,
     bw2: str,
     output_path: str,
-    comparison: str,
+    comparison: Literal["subtraction", "ratio", "log-ratio"],
     bin_size: int = 50,
-    chunk_size: Optional[int] = None,
     pseudocount: Optional[float] = None,
     scale_factor_bw1: Optional[float] = None,
     scale_factor_bw2: Optional[float] = None,
@@ -407,13 +572,12 @@ def bamnado_bigwig_compare(
 ) -> str:
     """
     Args:
-        bw1: First BigWig input.
-        bw2: Second BigWig input.
+        bw1: First BigWig input (numerator / minuend).
+        bw2: Second BigWig input (denominator / subtrahend).
         output_path: Output BigWig path.
         comparison: subtraction, ratio, or log-ratio.
         bin_size: Bin size for comparison.
-        chunk_size: Optional processing chunk size.
-        pseudocount: Value added before ratio/log-ratio comparisons.
+        pseudocount: Value added to both tracks before comparison.
         scale_factor_bw1: Scale factor applied to bw1 before comparison.
         scale_factor_bw2: Scale factor applied to bw2 before comparison.
         threads: Threads for BigWig writing.
@@ -428,8 +592,6 @@ def bamnado_bigwig_compare(
         "--bin-size", str(bin_size),
         "--threads", str(threads),
     ]
-    if chunk_size is not None:
-        args += ["--chunk-size", str(chunk_size)]
     if pseudocount is not None:
         args += ["--pseudocount", str(pseudocount)]
     if scale_factor_bw1 is not None:
@@ -443,14 +605,16 @@ def bamnado_bigwig_compare(
 @mcp.tool(
     description=(
         "Aggregate multiple BigWig files into one BigWig using "
-        "`bamnado bigwig-aggregate`. method must be sum, mean, median, max, or min."
+        "`bamnado bigwig-aggregate` (e.g. average replicates). method: sum, mean, "
+        "median, max, or min. scale_factors (one per input, e.g. from "
+        "bamnado_bam_normalize) are applied before aggregation."
     ),
     annotations={"readOnlyHint": False, "destructiveHint": False},
 )
 def bamnado_bigwig_aggregate(
     bigwig_paths: list[str],
     output_path: str,
-    method: str,
+    method: Literal["sum", "mean", "median", "max", "min"],
     bin_size: int = 50,
     pseudocount: Optional[float] = None,
     scale_factors: Optional[list[float]] = None,
@@ -467,6 +631,13 @@ def bamnado_bigwig_aggregate(
         threads: Threads for BigWig writing.
     """
     _require_cli("bamnado", "bamnado", "bamnado")
+    if not bigwig_paths:
+        raise ValueError("bigwig_paths must contain at least one BigWig file.")
+    if scale_factors is not None and len(scale_factors) != len(bigwig_paths):
+        raise ValueError(
+            f"scale_factors has {len(scale_factors)} values for "
+            f"{len(bigwig_paths)} BigWig files; give one per file."
+        )
     args = [
         "bamnado", "bigwig-aggregate",
         "--output", output_path,
@@ -487,41 +658,39 @@ def bamnado_bigwig_aggregate(
 
 @mcp.tool(
     description=(
-        "Collapse adjacent equal-score bins in a bedGraph using "
-        "`bamnado collapse-bedgraph`. Provide input_path/output_path for file IO."
+        "Collapse adjacent equal-score bins in a bedGraph file using "
+        "`bamnado collapse-bedgraph`, shrinking it without changing the signal."
     ),
     annotations={"readOnlyHint": False, "destructiveHint": False},
 )
 def bamnado_collapse_bedgraph(
-    input_path: Optional[str] = None,
-    output_path: Optional[str] = None,
+    input_path: str,
+    output_path: str,
 ) -> str:
     """
     Args:
-        input_path: Input bedGraph path. If omitted, bamnado reads stdin.
-        output_path: Output bedGraph path. If omitted, bamnado writes stdout.
+        input_path: Input bedGraph path.
+        output_path: Output bedGraph path.
     """
     _require_cli("bamnado", "bamnado", "bamnado")
-    args = ["bamnado", "collapse-bedgraph"]
-    if input_path:
-        args += ["--input", input_path]
-    if output_path:
-        args += ["--output", output_path]
-    output = _run(args)
-    return output or (f"Collapsed bedGraph written to {output_path}" if output_path else "")
+    output = _run([
+        "bamnado", "collapse-bedgraph", "--input", input_path, "--output", output_path,
+    ])
+    return output or f"Collapsed bedGraph written to {output_path}"
 
 
 @mcp.tool(
     description=(
-        "Split a BAM file using BamNado read filters. Writes filtered reads to "
-        "files named from output_prefix."
+        "Write the reads that pass BamNado read filters to a new BAM using "
+        "`bamnado split` (e.g. nucleosome-free ATAC fragments with "
+        "max_fragment_len=120, one cell's reads with tag='CB')."
     ),
     annotations={"readOnlyHint": False, "destructiveHint": False},
 )
 def bamnado_split(
     input_path: str,
     output_prefix: str,
-    strand: str = "both",
+    strand: BamStrand = "both",
     proper_pairs: bool = False,
     min_mapq: int = 20,
     min_length: int = 20,
@@ -533,6 +702,9 @@ def bamnado_split(
     read_group: Optional[str] = None,
     tag: Optional[str] = None,
     tag_value: Optional[str] = None,
+    ignore_duplicates: bool = False,
+    ignore_secondary: bool = False,
+    ignore_supplementary: bool = False,
 ) -> str:
     """
     Args:
@@ -541,42 +713,33 @@ def bamnado_split(
         strand: both, forward, or reverse.
         proper_pairs: Keep only properly paired reads.
         min_mapq: Minimum mapping quality.
-        min_length: Minimum read length.
-        max_length: Maximum read length.
-        min_fragment_len: Minimum paired-end fragment length.
-        max_fragment_len: Maximum paired-end fragment length.
-        blacklist: Optional BED file of regions to exclude.
-        barcode_allowlist: Optional file of barcodes to retain, one per line.
-        read_group: Optional read group to retain.
-        tag: Optional SAM tag to filter on.
-        tag_value: Required tag value when tag is set.
+        min_length: Minimum read length in bp.
+        max_length: Maximum read length in bp.
+        min_fragment_len: Minimum paired-end fragment length (TLEN).
+        max_fragment_len: Maximum paired-end fragment length (TLEN).
+        blacklist: BED file of regions to exclude.
+        barcode_allowlist: Text file of barcodes (CB tag) to keep, one per line.
+        read_group: Keep only reads from this read group.
+        tag: Keep only reads carrying this two-letter SAM tag.
+        tag_value: Required value for tag.
+        ignore_duplicates: Exclude PCR/optical duplicates (needs duplicate-marked BAM).
+        ignore_secondary: Exclude secondary alignments.
+        ignore_supplementary: Exclude supplementary alignments.
     """
     _require_cli("bamnado", "bamnado", "bamnado")
     args = ["bamnado", "split", "--input", input_path, "--output", output_prefix]
-    _add_read_filter_args(
-        args,
-        strand=strand,
-        proper_pairs=proper_pairs,
-        min_mapq=min_mapq,
-        min_length=min_length,
-        max_length=max_length,
-        min_fragment_len=min_fragment_len,
-        max_fragment_len=max_fragment_len,
-        blacklist=blacklist,
-        barcode_allowlist=barcode_allowlist,
-        read_group=read_group,
-        tag=tag,
-        tag_value=tag_value,
-    )
+    _add_read_filter_args(args, **_pick(locals(), _READ_FILTER_KEYS))
     output = _run(args)
-    return output or f"Split BAM written with prefix {output_prefix}"
+    return output or f"Filtered BAM written with prefix {output_prefix}"
+
 
 
 @mcp.tool(
     description=(
-        "Split a BAM into endogenous and exogenous reads using "
-        "`bamnado split-exogenous`. Exogenous reads are identified by reference "
-        "name prefix."
+        "Split a BAM into endogenous and exogenous (spike-in) reads using "
+        "`bamnado split-exogenous`. Exogenous reads are those aligned to contigs "
+        "whose names start with exogenous_prefix (e.g. 'dm6_'). Set stats_path to "
+        "record read counts per genome for spike-in normalisation."
     ),
     annotations={"readOnlyHint": False, "destructiveHint": False},
 )
@@ -585,8 +748,7 @@ def bamnado_split_exogenous(
     output_prefix: str,
     exogenous_prefix: str,
     stats_path: Optional[str] = None,
-    allow_unknown_mapq: bool = False,
-    strand: str = "both",
+    strand: BamStrand = "both",
     proper_pairs: bool = False,
     min_mapq: int = 20,
     min_length: int = 20,
@@ -598,26 +760,31 @@ def bamnado_split_exogenous(
     read_group: Optional[str] = None,
     tag: Optional[str] = None,
     tag_value: Optional[str] = None,
+    ignore_duplicates: bool = False,
+    ignore_secondary: bool = False,
+    ignore_supplementary: bool = False,
 ) -> str:
     """
     Args:
-        input_path: Input BAM file.
+        input_path: Input BAM file aligned to a combined endogenous + spike-in genome.
         output_prefix: Output prefix.
         exogenous_prefix: Reference-name prefix identifying exogenous contigs.
         stats_path: Optional summary statistics output path.
-        allow_unknown_mapq: Allow reads with MAPQ 255, common in STAR output.
         strand: both, forward, or reverse.
         proper_pairs: Keep only properly paired reads.
         min_mapq: Minimum mapping quality.
-        min_length: Minimum read length.
-        max_length: Maximum read length.
-        min_fragment_len: Minimum paired-end fragment length.
-        max_fragment_len: Maximum paired-end fragment length.
-        blacklist: Optional BED file of regions to exclude.
-        barcode_allowlist: Optional file of barcodes to retain, one per line.
-        read_group: Optional read group to retain.
-        tag: Optional SAM tag to filter on.
-        tag_value: Required tag value when tag is set.
+        min_length: Minimum read length in bp.
+        max_length: Maximum read length in bp.
+        min_fragment_len: Minimum paired-end fragment length (TLEN).
+        max_fragment_len: Maximum paired-end fragment length (TLEN).
+        blacklist: BED file of regions to exclude.
+        barcode_allowlist: Text file of barcodes (CB tag) to keep, one per line.
+        read_group: Keep only reads from this read group.
+        tag: Keep only reads carrying this two-letter SAM tag.
+        tag_value: Required value for tag.
+        ignore_duplicates: Exclude PCR/optical duplicates (needs duplicate-marked BAM).
+        ignore_secondary: Exclude secondary alignments.
+        ignore_supplementary: Exclude supplementary alignments.
     """
     _require_cli("bamnado", "bamnado", "bamnado")
     args = [
@@ -628,31 +795,16 @@ def bamnado_split_exogenous(
     ]
     if stats_path:
         args += ["--stats", stats_path]
-    if allow_unknown_mapq:
-        args.append("--allow-unknown-mapq")
-    _add_read_filter_args(
-        args,
-        strand=strand,
-        proper_pairs=proper_pairs,
-        min_mapq=min_mapq,
-        min_length=min_length,
-        max_length=max_length,
-        min_fragment_len=min_fragment_len,
-        max_fragment_len=max_fragment_len,
-        blacklist=blacklist,
-        barcode_allowlist=barcode_allowlist,
-        read_group=read_group,
-        tag=tag,
-        tag_value=tag_value,
-    )
+    _add_read_filter_args(args, **_pick(locals(), _READ_FILTER_KEYS))
     output = _run(args)
     return output or f"Endogenous/exogenous BAMs written with prefix {output_prefix}"
+
 
 
 @mcp.tool(
     description=(
         "Filter and/or adjust reads in a BAM file using `bamnado modify`. "
-        "Set tn5_shift=True to apply the standard Tn5 offset."
+        "Set tn5_shift=True to apply the standard Tn5 offset (+4/-5) for ATAC-seq."
     ),
     annotations={"readOnlyHint": False, "destructiveHint": False},
 )
@@ -660,7 +812,7 @@ def bamnado_modify(
     input_path: str,
     output_prefix: str,
     tn5_shift: bool = False,
-    strand: str = "both",
+    strand: BamStrand = "both",
     proper_pairs: bool = False,
     min_mapq: int = 20,
     min_length: int = 20,
@@ -672,6 +824,9 @@ def bamnado_modify(
     read_group: Optional[str] = None,
     tag: Optional[str] = None,
     tag_value: Optional[str] = None,
+    ignore_duplicates: bool = False,
+    ignore_secondary: bool = False,
+    ignore_supplementary: bool = False,
 ) -> str:
     """
     Args:
@@ -681,61 +836,63 @@ def bamnado_modify(
         strand: both, forward, or reverse.
         proper_pairs: Keep only properly paired reads.
         min_mapq: Minimum mapping quality.
-        min_length: Minimum read length.
-        max_length: Maximum read length.
-        min_fragment_len: Minimum paired-end fragment length.
-        max_fragment_len: Maximum paired-end fragment length.
-        blacklist: Optional BED file of regions to exclude.
-        barcode_allowlist: Optional file of barcodes to retain, one per line.
-        read_group: Optional read group to retain.
-        tag: Optional SAM tag to filter on.
-        tag_value: Required tag value when tag is set.
+        min_length: Minimum read length in bp.
+        max_length: Maximum read length in bp.
+        min_fragment_len: Minimum paired-end fragment length (TLEN).
+        max_fragment_len: Maximum paired-end fragment length (TLEN).
+        blacklist: BED file of regions to exclude.
+        barcode_allowlist: Text file of barcodes (CB tag) to keep, one per line.
+        read_group: Keep only reads from this read group.
+        tag: Keep only reads carrying this two-letter SAM tag.
+        tag_value: Required value for tag.
+        ignore_duplicates: Exclude PCR/optical duplicates (needs duplicate-marked BAM).
+        ignore_secondary: Exclude secondary alignments.
+        ignore_supplementary: Exclude supplementary alignments.
     """
     _require_cli("bamnado", "bamnado", "bamnado")
     args = ["bamnado", "modify", "--input", input_path, "--output", output_prefix]
-    _add_read_filter_args(
-        args,
-        strand=strand,
-        proper_pairs=proper_pairs,
-        min_mapq=min_mapq,
-        min_length=min_length,
-        max_length=max_length,
-        min_fragment_len=min_fragment_len,
-        max_fragment_len=max_fragment_len,
-        blacklist=blacklist,
-        barcode_allowlist=barcode_allowlist,
-        read_group=read_group,
-        tag=tag,
-        tag_value=tag_value,
-    )
+    _add_read_filter_args(args, **_pick(locals(), _READ_FILTER_KEYS))
     if tn5_shift:
         args.append("--tn5-shift")
     output = _run(args)
     return output or f"Modified BAM written with prefix {output_prefix}"
 
 
+
 @mcp.tool(
     description=(
-        "Infer scaling factor and library size from a CPM/RPKM-normalised BigWig "
-        "using `bamnado bigwig-infer-scale`."
+        "Infer the scaling factor and library size behind a CPM/RPKM-normalised "
+        "BigWig using `bamnado bigwig-infer-scale`, e.g. to recover raw-count "
+        "scaling for a public track. Returns JSON including scale_factor, "
+        "library_size, bin_size, confident and warnings."
     ),
     annotations={"readOnlyHint": True, "destructiveHint": False},
 )
 def bamnado_bigwig_infer_scale(
     bigwig_path: str,
-    format: str = "table",
-) -> str:
+    output_path: Optional[str] = None,
+    min_stable_streak: int = 50000,
+    max_starts: int = 512,
+) -> dict[str, Any]:
     """
     Args:
         bigwig_path: Input CPM/RPKM-normalised BigWig file.
-        format: Output format: table or tsv.
+        output_path: Optional path to also save the JSON result.
+        min_stable_streak: Stop scanning a chromosome after this many intervals
+            with no new minimum. 0 scans everything (slower, more thorough).
+        max_starts: Interval starts sampled to infer the bin size.
     """
     _require_cli("bamnado", "bamnado", "bamnado")
-    return _run([
-        "bamnado", "bigwig-infer-scale",
-        "--bigwig", bigwig_path,
-        "--format", format,
-    ])
+    return _run_json(
+        [
+            "bamnado", "bigwig-infer-scale",
+            "--bigwig", bigwig_path,
+            "--format", "json",
+            "--min-stable-streak", str(min_stable_streak),
+            "--max-starts", str(max_starts),
+        ],
+        output_path,
+    )
 
 
 # ─── MCCNado ─────────────────────────────────────────────────────────────────
