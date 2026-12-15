@@ -13,16 +13,32 @@ Available MCP tools:
 
 | Tool | Description |
 |------|-------------|
-| `bamnado_get_signal` | Extract per-bin coverage for one chromosome from a BAM |
+| `bamnado_get_signal` | Extract per-bin coverage for one chromosome from a BAM, with optional read filters |
 | `bamnado_bam_coverage` | Generate bedGraph or BigWig coverage from one BAM |
 | `bamnado_multi_bam_coverage` | Merge coverage from multiple BAM files |
+| `bamnado_bam_normalize` | Compute between-sample scale factors (csaw-background, TMM, median-of-ratios, CPM, spike-in) |
 | `bamnado_bigwig_compare` | Compare two BigWig files bin by bin |
 | `bamnado_bigwig_aggregate` | Aggregate multiple BigWig files with sum, mean, median, max, or min |
 | `bamnado_collapse_bedgraph` | Collapse adjacent equal-score bedGraph bins |
-| `bamnado_split` | Split or filter a BAM with BamNado read filters |
+| `bamnado_split` | Write the reads that pass BamNado read filters to a new BAM |
 | `bamnado_split_exogenous` | Split endogenous and exogenous reads by reference-name prefix |
 | `bamnado_modify` | Filter and adjust reads, including optional Tn5 shifting |
-| `bamnado_bigwig_infer_scale` | Infer scaling factors and library size from CPM/RPKM-normalised BigWig files |
+| `bamnado_bigwig_infer_scale` | Infer the scale factor and library size behind a CPM/RPKM BigWig (JSON) |
+
+The BamNado tools target `bamnado>=0.9`. Every tool that reads BAMs accepts the
+same read filters, including `ignore_duplicates`, `ignore_secondary`, and
+`ignore_supplementary`.
+
+For normalised tracks that you can compare across samples:
+
+1. `bamnado_bam_normalize` on all samples to get one scale factor per sample.
+2. `bamnado_bam_coverage` per sample with `normalize="raw"` and that `scale_factor`.
+3. Optionally `bamnado_bigwig_aggregate` to merge replicates and
+   `bamnado_bigwig_compare` for treatment versus control.
+
+For spike-in normalisation, run `bamnado_bam_normalize` with `method="spike-in"`
+and `exogenous_prefix`, then use `bamnado_split_exogenous` to remove the
+spike-in reads before computing coverage.
 
 ### MCCNado MCP Tools
 

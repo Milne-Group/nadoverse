@@ -285,6 +285,167 @@ def test_bamnado_modify_invokes_cli(monkeypatch, tmp_path):
     assert result == f"Modified BAM written with prefix {output_prefix}"
 
 
+def _capture_bamnado(monkeypatch, stdout=""):
+    mcp_server = _import_mcp_server(monkeypatch)
+    monkeypatch.setattr(mcp_server.shutil, "which", lambda command: f"/bin/{command}")
+    calls = []
+
+    def fake_run(args):
+        calls.append(args)
+        return stdout
+
+    monkeypatch.setattr(mcp_server, "_run", fake_run)
+    return mcp_server, calls
+
+
+def test_bamnado_read_filters_include_alignment_flag_filters(monkeypatch):
+    mcp_server, calls = _capture_bamnado(monkeypatch)
+
+    mcp_server.bamnado_split(
+        "/data/sample.bam",
+        "/out/nfr",
+        max_fragment_len=120,
+        ignore_duplicates=True,
+        ignore_secondary=True,
+        ignore_supplementary=True,
+    )
+
+    assert calls == [[
+        "bamnado", "split", "--input", "/data/sample.bam", "--output", "/out/nfr",
+        "--strand", "both", "--min-mapq", "20", "--min-length", "20",
+        "--max-length", "1000", "--max-fragment-len", "120",
+        "--ignore-duplicates", "--ignore-secondary", "--ignore-supplementary",
+    ]]
+
+
+def test_bamnado_tag_value_requires_tag(monkeypatch):
+    mcp_server, _ = _capture_bamnado(monkeypatch)
+
+    with pytest.raises(ValueError, match="tag_value requires tag"):
+        mcp_server.bamnado_modify("/data/sample.bam", "/out/x", tag_value="cell-1")
+
+
+def test_bamnado_split_exogenous_uses_current_flags(monkeypatch):
+    mcp_server, calls = _capture_bamnado(monkeypatch)
+
+    mcp_server.bamnado_split_exogenous(
+        "/data/sample.bam", "/out/sample", "dm6_", stats_path="/out/stats.json",
+    )
+
+    assert calls[0][:9] == [
+        "bamnado", "split-exogenous", "--input", "/data/sample.bam",
+        "--output", "/out/sample", "--exogenous-prefix", "dm6_", "--stats",
+    ]
+    assert "--allow-unknown-mapq" not in calls[0]
+
+
+def test_bamnado_bam_normalize_returns_parsed_json(monkeypatch, tmp_path):
+    result_json = (
+        '{"method": "tmm", "sample_names": ["a", "b"], "library_sizes": [10, 20], '
+        '"norm_factors": [1.0, 0.9], "scale_factors": [1.2, 0.6], '
+        '"reference_sample": "a", "n_bins_total": 100, "n_bins_used": 95}'
+    )
+    mcp_server, calls = _capture_bamnado(monkeypatch, stdout=result_json)
+    saved = tmp_path / "factors.json"
+
+    result = mcp_server.bamnado_bam_normalize(
+        bam_paths=["/data/a.bam", "/data/b.bam"],
+        method="tmm",
+        blacklist="/ref/blacklist.bed",
+        counts_out="/out/counts.tsv",
+        output_path=str(saved),
+    )
+
+    assert calls == [[
+        "bamnado", "bam-normalize", "--method", "tmm", "--format", "json",
+        "--bams", "/data/a.bam", "--bams", "/data/b.bam",
+        "--bin-size", "10000", "--exclude-top-percent", "5.0",
+        "--logratio-trim", "0.3", "--sum-trim", "0.05",
+        "--counts-out", "/out/counts.tsv",
+        "--strand", "both", "--min-mapq", "20", "--min-length", "20",
+        "--max-length", "1000", "--blacklist", "/ref/blacklist.bed",
+    ]]
+    assert result["scale_factors"] == [1.2, 0.6]
+    assert mcp_server.json.loads(saved.read_text()) == result
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({}, "exactly one of bam_paths or sample_sheet"),
+        ({"bam_paths": ["/a.bam"], "sample_sheet": "/s.csv"}, "exactly one"),
+        ({"bam_paths": ["/a.bam"], "method": "spike-in"}, "requires exogenous_prefix"),
+    ],
+)
+def test_bamnado_bam_normalize_validates_inputs(monkeypatch, kwargs, message):
+    mcp_server, calls = _capture_bamnado(monkeypatch)
+
+    with pytest.raises(ValueError, match=message):
+        mcp_server.bamnado_bam_normalize(**kwargs)
+    assert calls == []
+
+
+def test_bamnado_bigwig_aggregate_checks_scale_factor_count(monkeypatch):
+    mcp_server, calls = _capture_bamnado(monkeypatch)
+
+    with pytest.raises(ValueError, match="one per file"):
+        mcp_server.bamnado_bigwig_aggregate(
+            ["/a.bw", "/b.bw"], "/out.bw", "mean", scale_factors=[1.0],
+        )
+    assert calls == []
+
+
+def test_bamnado_bigwig_infer_scale_returns_json(monkeypatch):
+    mcp_server, calls = _capture_bamnado(
+        monkeypatch, stdout='{"scale_factor": 2e-06, "library_size": 500000.0}',
+    )
+
+    result = mcp_server.bamnado_bigwig_infer_scale("/data/cpm.bw")
+
+    assert calls == [[
+        "bamnado", "bigwig-infer-scale", "--bigwig", "/data/cpm.bw",
+        "--format", "json", "--min-stable-streak", "50000", "--max-starts", "512",
+    ]]
+    assert result == {"scale_factor": 2e-06, "library_size": 500000.0}
+
+
+def test_bamnado_get_signal_passes_read_filter(monkeypatch):
+    mcp_server = _import_mcp_server(monkeypatch)
+    captured = {}
+
+    class FakeArray(list):
+        def sum(self):
+            return sum(self)
+
+        def max(self):
+            return max(self)
+
+        def tolist(self):
+            return list(self)
+
+    def fake_get_signal(**kwargs):
+        captured.update(kwargs)
+        return FakeArray([0.0, 2.0, 1.0])
+
+    fake_bamnado = types.SimpleNamespace(
+        ReadFilter=lambda **kwargs: kwargs,
+        get_signal_for_chromosome=fake_get_signal,
+    )
+    monkeypatch.setitem(sys.modules, "bamnado", fake_bamnado)
+
+    result = mcp_server.bamnado_get_signal(
+        "/data/sample.bam", "chr1", bin_size=100, min_mapq=30, proper_pairs=True,
+    )
+
+    assert captured["read_filter"]["min_mapq"] == 30
+    assert captured["read_filter"]["proper_pair"] is True
+    assert captured["read_filter"]["strand"] == "both"
+    assert result == {
+        "chromosome": "chr1", "bin_size": 100, "n_bins": 3,
+        "total": 3.0, "max": 2.0, "signal": [0.0, 2.0, 1.0],
+    }
+
+
 def test_regulonado_build_dataset_invokes_cli(monkeypatch, tmp_path):
     mcp_server = _import_mcp_server(monkeypatch)
     monkeypatch.setattr(mcp_server.shutil, "which", lambda command: f"/bin/{command}")

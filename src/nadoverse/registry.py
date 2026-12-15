@@ -123,14 +123,15 @@ REGISTRY: list[NadoTool] = [
         name="BamNado",
         description=(
             "High-performance BAM processing (Rust core, PyO3 bindings): "
-            "parallel coverage/pileup, flexible read filtering, signal normalisation. "
-            "Provides both a standalone CLI (`bamnado`) and Python bindings."
+            "BAM/BigWig coverage tracks, read filtering and splitting (incl. spike-in), "
+            "between-sample scale factors (csaw/TMM/DESeq2/spike-in), and BigWig "
+            "compare/aggregate. Provides a standalone CLI (`bamnado`) and Python bindings."
         ),
         pypi_name="bamnado",
         install_extra="bamnado",
         cli_command="bamnado",
-        input_types=["BAM"],
-        output_types=["bigWig", "coverage arrays"],
+        input_types=["BAM", "bigWig", "bedGraph"],
+        output_types=["bigWig", "bedGraph", "BAM", "scale factors", "coverage arrays"],
         repo_url="https://github.com/Milne-Group/BamNado",
         docs_url=None,
         min_python="3.10",
